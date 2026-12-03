@@ -3,7 +3,7 @@ let camera; // 保存透視攝影機
 let renderer; // 保存 WebGL 渲染器
 let cameraTarget; // 保存攝影機平滑追蹤目標
 let cameraFollowTarget; // 重複使用的攝影機追蹤向量
-let viewSize = 44; // 保存滑鼠滾輪控制的攝影機距離
+let viewSize = 30; // 保存滑鼠滾輪控制的攝影機距離（一進入就拉近一點）
 let cameraYaw = Math.atan2(0.72, 0.68); // 保存攝影機水平旋轉角度
 let cameraElevation = 38 * Math.PI / 180; // 保存攝影機初始俯視角度
 let isCameraDragging = false; // 記錄左鍵是否正在拖曳攝影機
@@ -686,13 +686,13 @@ function initializeMultiplayer() { // 使用 mp.js 連接老師的全班共用�
     return;
   }
   mpInitialized = true;
-  MP.on("status", (status, text) => {
-    if (playerStatus && text) {
-      playerStatus.textContent = text;
-      playerStatus.style.color = status === "online" ? "#26804a" : status === "error" ? "#c0392b" : "#536a70";
-    }
+  MP.on("status", (status, text) => { // 連線狀態顯示在右上角的線上玩家面板，不和答題進度擠在一起
+    updateOnlineStatus(status, text);
   });
-  MP.on("players", updateRemotePlayers);
+  MP.on("players", (players) => { // 收到玩家名單時：更新場景中的角色，也更新右上角清單
+    updateRemotePlayers(players);
+    updateOnlinePlayersPanel(players);
+  });
   MP.onMessage("look", (appearance, sender) => {
     if (!sender) return;
     const normalized = normalizeRemoteAppearance(appearance);
@@ -728,19 +728,60 @@ function buildPlayerSettingsPanel() { // 建立左上角狀態卡、開場說明
   buildQuizPanel(); // 英語單字題目卡
 } // 結束介面建立
 
+let onlinePanel; // 右上角線上玩家面板
+let onlineCountElement; // 線上人數
+let onlineStatusElement; // 連線狀態小字
+let onlineListElement; // 玩家名單
+
+function buildOnlinePanel() { // 建立右上角獨立的「線上玩家」面板
+  onlinePanel = document.createElement("section"); // 面板容器
+  onlinePanel.setAttribute("aria-label", "線上玩家"); // 無障礙名稱
+  Object.assign(onlinePanel.style, { position: "fixed", top: "14px", right: "14px", zIndex: "20", width: "280px", padding: "18px 20px", borderRadius: "18px", background: "rgba(255, 255, 255, 0.95)", boxShadow: "0 6px 22px rgba(34, 69, 78, 0.2)", color: "#263b42", font: "17px/1.55 sans-serif", boxSizing: "border-box" }); // 和左上角狀態卡一樣的白色圓角卡片
+  const header = document.createElement("div"); // 標題列
+  Object.assign(header.style, { display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "2px" }); // 標題在左、人數在右
+  const title = document.createElement("strong"); title.textContent = "線上玩家"; title.style.fontSize = "20px"; header.appendChild(title); // 標題
+  onlineCountElement = document.createElement("span"); onlineCountElement.textContent = "0 位"; Object.assign(onlineCountElement.style, { color: "#26804a", fontWeight: "bold", fontSize: "18px" }); header.appendChild(onlineCountElement); // 人數
+  onlinePanel.appendChild(header); // 加入標題列
+  onlineStatusElement = document.createElement("div"); onlineStatusElement.textContent = "連線中…"; Object.assign(onlineStatusElement.style, { fontSize: "14px", color: "#7a8d92", marginBottom: "10px" }); onlinePanel.appendChild(onlineStatusElement); // 連線狀態小字
+  onlineListElement = document.createElement("div"); Object.assign(onlineListElement.style, { display: "grid", gap: "8px", maxHeight: "45vh", overflowY: "auto" }); onlinePanel.appendChild(onlineListElement); // 玩家名單（人多時可捲動）
+  document.body.appendChild(onlinePanel); // 加入網頁
+} // 結束線上玩家面板
+
+function updateOnlineStatus(status, text) { // 更新右上角的連線狀態
+  if (!onlineStatusElement) return; // 面板還沒建立時不處理
+  onlineStatusElement.textContent = text || (status === "online" ? "已連線" : "連線中…"); // 顯示伺服器給的狀態文字
+  onlineStatusElement.style.color = status === "online" ? "#26804a" : status === "error" ? "#c0392b" : "#7a8d92"; // 已連線綠色、錯誤紅色、其他灰色
+} // 結束連線狀態更新
+
+function updateOnlinePlayersPanel(players) { // 依玩家名單更新右上角清單
+  if (!onlineListElement) return; // 面板還沒建立時不處理
+  const list = []; // 整理成陣列
+  players.forEach((player) => list.push(player)); // 名單可能是陣列或 Map，都轉成陣列
+  list.sort((a, b) => (b.me ? 1 : 0) - (a.me ? 1 : 0)); // 自己排在最上面
+  onlineCountElement.textContent = list.length + " 位"; // 顯示人數
+  onlineListElement.textContent = ""; // 清空舊名單
+  list.forEach((player) => { // 一人一列
+    const row = document.createElement("div"); // 名字列
+    row.textContent = (player.name || "玩家") + (player.me ? "（你）" : ""); // 自己後面加「（你）」
+    Object.assign(row.style, { padding: "9px 12px", borderRadius: "10px", background: player.me ? "#e3f6e7" : "#eaf6f7", color: "#2f4f55", fontSize: "16px", fontWeight: player.me ? "bold" : "normal", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }); // 自己用淺綠底、其他人淺藍底
+    onlineListElement.appendChild(row); // 加入名單
+  }); // 結束名單
+} // 結束線上玩家清單更新
+
 function buildGameHud() { // 建立左上角的小狀態卡
   const hud = document.createElement("section"); // 狀態卡
   hud.setAttribute("aria-label", "遊戲狀態"); // 無障礙名稱
-  Object.assign(hud.style, { position: "fixed", top: "14px", left: "14px", zIndex: "20", width: "236px", padding: "14px 16px", borderRadius: "16px", background: "rgba(255, 255, 255, 0.94)", boxShadow: "0 6px 22px rgba(34, 69, 78, 0.2)", color: "#263b42", font: "14px/1.5 sans-serif", boxSizing: "border-box" }); // 白色圓角卡片
-  const title = document.createElement("h2"); title.textContent = "🌳 漂浮平台公園"; Object.assign(title.style, { margin: "0 0 6px", fontSize: "18px" }); hud.appendChild(title); // 標題
+  Object.assign(hud.style, { position: "fixed", top: "14px", left: "14px", zIndex: "20", width: "310px", padding: "18px 20px", borderRadius: "18px", background: "rgba(255, 255, 255, 0.95)", boxShadow: "0 6px 22px rgba(34, 69, 78, 0.2)", color: "#263b42", font: "17px/1.55 sans-serif", boxSizing: "border-box" }); // 白色圓角卡片
+  const title = document.createElement("h2"); title.textContent = "🌳 漂浮平台公園"; Object.assign(title.style, { margin: "0 0 8px", fontSize: "23px" }); hud.appendChild(title); // 標題
   stampProgressElement = document.createElement("p"); Object.assign(stampProgressElement.style, { margin: "0 0 4px", fontWeight: "bold" }); hud.appendChild(stampProgressElement); // 答題進度
   stampCompleteMessage = document.createElement("p"); stampCompleteMessage.textContent = "🎉 全部答對！完成探索！"; Object.assign(stampCompleteMessage.style, { display: "none", margin: "0 0 4px", color: "#26804a", fontWeight: "bold" }); hud.appendChild(stampCompleteMessage); // 完成訊息
-  playerStatus = document.createElement("p"); playerStatus.textContent = "先設定你的角色吧！"; Object.assign(playerStatus.style, { margin: "0 0 10px", fontSize: "12px", color: "#536a70" }); hud.appendChild(playerStatus); // 移動提示
+  playerStatus = document.createElement("p"); playerStatus.textContent = "先設定你的角色吧！"; Object.assign(playerStatus.style, { margin: "0 0 12px", fontSize: "15px", color: "#536a70" }); hud.appendChild(playerStatus); // 移動提示
   const settingsButton = document.createElement("button"); settingsButton.type = "button"; settingsButton.textContent = "🎨 角色設定與說明"; // 重新開啟設定的按鈕
-  Object.assign(settingsButton.style, { width: "100%", padding: "8px", border: "0", borderRadius: "10px", background: "#1f2a30", color: "#ffffff", font: "bold 13px sans-serif", cursor: "pointer" }); // 深色按鈕
+  Object.assign(settingsButton.style, { width: "100%", padding: "11px", border: "0", borderRadius: "12px", background: "#1f2a30", color: "#ffffff", font: "bold 16px sans-serif", cursor: "pointer" }); // 深色按鈕
   settingsButton.addEventListener("click", () => openSettings(true)); // 點擊後打開設定
   hud.appendChild(settingsButton); // 加入狀態卡
   document.body.appendChild(hud); // 加入網頁
+  buildOnlinePanel(); // 建立右上角線上玩家面板
   updateStampProgress(); // 顯示初始進度
 } // 結束狀態卡
 
@@ -749,9 +790,9 @@ function buildWelcomeSettings() { // 建立開場說明與角色設定視窗
   Object.assign(settingsOverlay.style, { position: "fixed", inset: "0", zIndex: "40", display: "flex", alignItems: "center", justifyContent: "center", padding: "14px", background: "rgba(40, 52, 60, 0.35)", boxSizing: "border-box" }); // 置中顯示
   const card = document.createElement("section"); // 白色卡片
   card.setAttribute("aria-label", "操作說明與角色設定"); // 無障礙名稱
-  Object.assign(card.style, { width: "min(640px, 100%)", maxHeight: "92vh", overflowY: "auto", padding: "24px 26px", borderRadius: "22px", background: "#ffffff", boxShadow: "0 16px 40px rgba(0, 0, 0, 0.25)", color: "#263b42", font: "15px/1.6 sans-serif", boxSizing: "border-box" }); // 圓角卡片
-  const badge = document.createElement("span"); badge.textContent = "漂浮平台公園｜英語單字集章"; Object.assign(badge.style, { display: "inline-block", padding: "3px 14px", borderRadius: "999px", background: "#e2534a", color: "#ffffff", fontSize: "13px", fontWeight: "bold" }); card.appendChild(badge); // 紅色標籤
-  const title = document.createElement("h2"); title.innerHTML = "歡迎來到漂浮平台公園！<br>走訪三座主題平台，完成 5 題英文單字挑戰。"; Object.assign(title.style, { margin: "12px 0 12px", fontSize: "20px", lineHeight: "1.5" }); card.appendChild(title); // 歡迎標題
+  Object.assign(card.style, { width: "min(780px, 100%)", maxHeight: "94vh", overflowY: "auto", padding: "30px 34px", borderRadius: "24px", background: "#ffffff", boxShadow: "0 16px 40px rgba(0, 0, 0, 0.25)", color: "#263b42", font: "17px/1.65 sans-serif", boxSizing: "border-box" }); // 圓角卡片
+  const badge = document.createElement("span"); badge.textContent = "漂浮平台公園｜英語單字集章"; Object.assign(badge.style, { display: "inline-block", padding: "3px 14px", borderRadius: "999px", background: "#e2534a", color: "#ffffff", fontSize: "15px", fontWeight: "bold" }); card.appendChild(badge); // 紅色標籤
+  const title = document.createElement("h2"); title.innerHTML = "歡迎來到漂浮平台公園！<br>走訪三座主題平台，完成 5 題英文單字挑戰。"; Object.assign(title.style, { margin: "14px 0 14px", fontSize: "25px", lineHeight: "1.5" }); card.appendChild(title); // 歡迎標題
   const tips = [ // 功能說明
     "🔴 走進<b>彩色光柱</b>集章點會跳出英文單字題，答對後變成 🟢 <b>綠色</b>",
     "🌳 三座平台各有主題：<b>森林草地</b>、<b>花園廣場</b>、<b>海濱觀景台</b>，動物會到處走動",
@@ -760,10 +801,10 @@ function buildWelcomeSettings() { // 建立開場說明與角色設定視窗
     "🎨 隨時按左上角「<b>角色設定與說明</b>」可以重新打開這個畫面"
   ]; // 結束說明
   const tipList = document.createElement("div"); tips.forEach((tip) => { const line = document.createElement("p"); line.innerHTML = tip; line.style.margin = "4px 0"; tipList.appendChild(line); }); card.appendChild(tipList); // 說明清單
-  const heading = document.createElement("h3"); heading.textContent = "先來打造你的冒險角色！"; Object.assign(heading.style, { margin: "18px 0 10px", fontSize: "18px" }); card.appendChild(heading); // 角色區標題
-  const nameLabel = document.createElement("label"); nameLabel.textContent = "✏️ 角色名稱"; Object.assign(nameLabel.style, { display: "block", fontSize: "13px", fontWeight: "bold", marginBottom: "6px" }); card.appendChild(nameLabel); // 名稱標題
+  const heading = document.createElement("h3"); heading.textContent = "先來打造你的冒險角色！"; Object.assign(heading.style, { margin: "22px 0 12px", fontSize: "22px" }); card.appendChild(heading); // 角色區標題
+  const nameLabel = document.createElement("label"); nameLabel.textContent = "✏️ 角色名稱"; Object.assign(nameLabel.style, { display: "block", fontSize: "16px", fontWeight: "bold", marginBottom: "6px" }); card.appendChild(nameLabel); // 名稱標題
   const nameInput = document.createElement("input"); nameInput.type = "text"; nameInput.maxLength = 12; nameInput.placeholder = "輸入你的角色名稱"; nameInput.value = playerSettings.nickname === "玩家" ? "" : playerSettings.nickname; // 名稱輸入欄
-  Object.assign(nameInput.style, { width: "100%", padding: "10px 12px", border: "2px solid #f2d9e3", borderRadius: "10px", background: "#fff8fb", font: "15px sans-serif", boxSizing: "border-box", marginBottom: "14px" }); // 粉色邊框
+  Object.assign(nameInput.style, { width: "100%", padding: "12px 14px", border: "2px solid #f2d9e3", borderRadius: "12px", background: "#fff8fb", font: "17px sans-serif", boxSizing: "border-box", marginBottom: "14px" }); // 粉色邊框
   nameInput.addEventListener("input", () => {
     playerSettings.nickname = nameInput.value.trim() || "玩家";
     updatePlayerNameTag();
@@ -774,12 +815,12 @@ function buildWelcomeSettings() { // 建立開場說明與角色設定視窗
     }, 300);
   }); // 即時更新名牌與暱稱造型同步
   card.appendChild(nameInput); // 加入卡片
-  const grid = document.createElement("div"); Object.assign(grid.style, { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(132px, 1fr))", gap: "12px" }); card.appendChild(grid); // 下拉選單排成格子
+  const grid = document.createElement("div"); Object.assign(grid.style, { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: "14px" }); card.appendChild(grid); // 下拉選單排成格子
   const selects = {}; // 保存每個下拉選單
   Object.keys(characterChoices).forEach((key) => { // 建立每個下拉選單
     const choice = characterChoices[key]; // 取得選項資料
-    const field = document.createElement("label"); Object.assign(field.style, { display: "grid", gap: "6px", fontSize: "13px", fontWeight: "bold" }); field.textContent = choice.label; // 欄位標題
-    const select = document.createElement("select"); Object.assign(select.style, { width: "100%", padding: "8px 10px", border: "2px solid #f2d9e3", borderRadius: "10px", background: "#fff8fb", font: "14px sans-serif", cursor: "pointer" }); // 下拉選單外觀
+    const field = document.createElement("label"); Object.assign(field.style, { display: "grid", gap: "6px", fontSize: "16px", fontWeight: "bold" }); field.textContent = choice.label; // 欄位標題
+    const select = document.createElement("select"); Object.assign(select.style, { width: "100%", padding: "10px 12px", border: "2px solid #f2d9e3", borderRadius: "10px", background: "#fff8fb", font: "16px sans-serif", cursor: "pointer" }); // 下拉選單外觀
     choice.options.forEach((option) => { const item = document.createElement("option"); item.value = option[0]; item.textContent = option[1]; select.appendChild(item); }); // 加入選項
     select.value = getSettingValue(key); // 顯示目前設定
     select.addEventListener("change", () => { // 選擇後立刻套用
@@ -789,14 +830,14 @@ function buildWelcomeSettings() { // 建立開場說明與角色設定視窗
     }); // 結束選擇事件
     field.appendChild(select); grid.appendChild(field); selects[key] = select; // 加入格子
   }); // 結束下拉選單
-  const checks = document.createElement("div"); Object.assign(checks.style, { display: "flex", gap: "20px", margin: "12px 0 4px", fontSize: "14px" }); card.appendChild(checks); // 勾選項目
-  const makeCheck = (text, checked) => { const label = document.createElement("label"); Object.assign(label.style, { display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }); const box = document.createElement("input"); box.type = "checkbox"; box.checked = checked; label.appendChild(box); label.appendChild(document.createTextNode(text)); checks.appendChild(label); return box; }; // 建立勾選框
+  const checks = document.createElement("div"); Object.assign(checks.style, { display: "flex", gap: "24px", margin: "16px 0 6px", fontSize: "17px" }); card.appendChild(checks); // 勾選項目
+  const makeCheck = (text, checked) => { const label = document.createElement("label"); Object.assign(label.style, { display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }); const box = document.createElement("input"); box.type = "checkbox"; box.checked = checked; Object.assign(box.style, { width: "20px", height: "20px", cursor: "pointer" }); label.appendChild(box); label.appendChild(document.createTextNode(text)); checks.appendChild(label); return box; }; // 建立勾選框
   const backpackBox = makeCheck("🎒 背背包", playerSettings.backpack); // 背包勾選
   const glassesBox = makeCheck("👓 戴眼鏡", playerSettings.glasses); // 眼鏡勾選
   [backpackBox, glassesBox].forEach((box) => box.addEventListener("change", () => applyCharacterForm(selects, backpackBox, glassesBox))); // 勾選後立刻套用
-  const controls = document.createElement("div"); controls.innerHTML = "⌨️ 方向鍵移動・點地面走過去・左鍵拖曳旋轉視角・滾輪縮放<br>📝 答題時按 1～4 選答案、Enter 繼續"; Object.assign(controls.style, { margin: "14px 0", padding: "12px 14px", borderRadius: "12px", background: "#f4f2ec", color: "#5c6b70", fontSize: "13px" }); card.appendChild(controls); // 操作說明
+  const controls = document.createElement("div"); controls.innerHTML = "⌨️ 方向鍵移動・點地面走過去・左鍵拖曳旋轉視角・滾輪縮放<br>📝 答題時按 1～4 選答案、Enter 繼續"; Object.assign(controls.style, { margin: "14px 0", padding: "14px 16px", borderRadius: "12px", background: "#f4f2ec", color: "#5c6b70", fontSize: "16px" }); card.appendChild(controls); // 操作說明
   settingsStartButton = document.createElement("button"); settingsStartButton.type = "button"; settingsStartButton.textContent = "開始冒險"; // 開始按鈕
-  Object.assign(settingsStartButton.style, { padding: "12px 26px", border: "0", borderRadius: "12px", background: "#1f2a30", color: "#ffffff", font: "bold 15px sans-serif", cursor: "pointer" }); // 深色按鈕
+  Object.assign(settingsStartButton.style, { padding: "14px 32px", border: "0", borderRadius: "14px", background: "#1f2a30", color: "#ffffff", font: "bold 18px sans-serif", cursor: "pointer" }); // 深色按鈕
   settingsStartButton.addEventListener("click", () => openSettings(false)); // 點擊後關閉視窗開始遊戲
   card.appendChild(settingsStartButton); // 加入卡片
   settingsOverlay.appendChild(card); // 卡片放進遮罩
