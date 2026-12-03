@@ -26,6 +26,10 @@ let playerPhase = 0; // 保存玩家四肢動畫相位
 let playerStatus; // 保存玩家移動狀態文字
 let stampProgressElement; // 保存左上角集章進度文字
 let stampCompleteMessage; // 保存全部集章完成提示
+const SERVER_URL = "https://cfchen58.synology.me:3443"; // 老師的全班共用伺服器
+let remotePlayers = new Map(); // 保存同房間的其他玩家角色
+let remoteAppearance = new Map(); // 保存其他玩家的造型設定
+let mpNameTimer = null; // 節流暱稱更新
 let quizPanel; // 保存英語單字選擇題面板
 let quizQuestionElement; // 保存目前題目文字
 let quizOptionsElement; // 保存四個答案選項
@@ -109,6 +113,7 @@ function initializeThreeScene() { // 建立完整的 3D 公園場景
   addPedestrians(platforms); // 加入步行與騎腳踏車的路人
   createStampSites(platforms); // 在三座平台上建立五個集章點
   createPlayerCharacter(platforms[1]); // 在中央平台建立玩家角色
+  initializeMultiplayer(); // 連接全班共用伺服器並同步玩家
   buildPlayerSettingsPanel(); // 建立玩家暱稱與角色外觀設定面板
   window.addEventListener("wheel", handleWheel, { passive: false }); // 啟用滾輪縮放
   scene.updateMatrixWorld(true); // 確保第一次 p5 更新即可正確射中平台與橋面
@@ -538,6 +543,165 @@ function updatePlayerNameTag() { // 更新玩家暱稱標籤文字
   playerNameTexture.needsUpdate = true; // 更新 Three.js 暱稱貼圖
 } // 結束暱稱標籤更新
 
+function getMultiplayerAppearance() { // 把本機角色造型整理成可同步的資料
+  return {
+    gender: playerSettings.gender,
+    age: playerSettings.age,
+    hairStyle: playerSettings.hairStyle,
+    hairColor: playerSettings.hairColor,
+    shirtColor: playerSettings.shirtColor,
+    bottom: playerSettings.skirt ? "skirt" : "pants",
+    skirt: playerSettings.skirt,
+    pantsColor: playerSettings.pantsColor,
+    hat: playerSettings.hat,
+    pet: playerSettings.pet
+  };
+} // 結束多人造型整理
+
+function sendMultiplayerAppearance() { // 廣播暱稱與角色造型
+  if (typeof MP === "undefined") return;
+  MP.send("look", getMultiplayerAppearance());
+} // 結束造型廣播
+
+function createRemoteNameTag(name) { // 建立其他玩家的暱稱標籤
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 128;
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = "rgba(28, 48, 56, 0.82)";
+  context.beginPath();
+  context.moveTo(28, 12);
+  context.lineTo(484, 12);
+  context.quadraticCurveTo(500, 12, 500, 28);
+  context.lineTo(500, 100);
+  context.quadraticCurveTo(500, 116, 484, 116);
+  context.lineTo(28, 116);
+  context.quadraticCurveTo(12, 116, 12, 100);
+  context.lineTo(28, 12);
+  context.closePath();
+  context.fill();
+  context.font = "bold 48px sans-serif";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.strokeStyle = "rgba(20, 32, 36, 0.9)";
+  context.lineWidth = 5;
+  context.strokeText(name, 256, 64, 450);
+  context.fillStyle = "#ffffff";
+  context.fillText(name, 256, 64, 450);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.encoding = THREE.sRGBEncoding;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false }));
+  sprite.scale.set(2.4, 0.6, 1);
+  sprite.renderOrder = 2;
+  return sprite;
+} // 結束遠端名牌建立
+
+function normalizeRemoteAppearance(appearance) { // 補齊遠端造型預設值
+  return Object.assign({
+    gender: "female",
+    age: "child",
+    hairStyle: "ponytail",
+    hairColor: 0x3a2a22,
+    shirtColor: 0x7cc6ff,
+    skirt: true,
+    pantsColor: 0xf7a8c4,
+    hat: "none",
+    pet: "none",
+    isPlayer: false
+  }, appearance || {});
+} // 結束遠端造型正規化
+
+function createRemotePlayer(player) { // 建立一位其他玩家角色
+  const group = new THREE.Group();
+  group.userData.playerId = player.id;
+  group.userData.name = player.name || "玩家";
+  group.userData.appearance = normalizeRemoteAppearance(remoteAppearance.get(player.id));
+  group.userData.avatar = new THREE.Group();
+  group.userData.avatar.userData.limbs = createCharacterModel(group.userData.avatar, group.userData.appearance, false);
+  if (group.userData.appearance.pet && group.userData.appearance.pet !== "none") {
+    addPetCompanion(group.userData.avatar, group.userData.appearance.pet);
+  }
+  group.add(group.userData.avatar);
+  group.userData.nameTag = createRemoteNameTag(group.userData.name);
+  if (group.userData.nameTag) {
+    group.userData.nameTag.position.y = group.userData.avatar.userData.characterHeight + 0.45;
+    group.add(group.userData.nameTag);
+  }
+  scene.add(group);
+  remotePlayers.set(player.id, group);
+  return group;
+} // 結束遠端角色建立
+
+function rebuildRemotePlayer(player) { // 外觀變更時重建遠端角色
+  const old = remotePlayers.get(player.id);
+  if (old) {
+    scene.remove(old);
+    disposeSceneObject(old);
+  }
+  createRemotePlayer(player);
+} // 結束遠端角色重建
+
+function updateRemotePlayers(players) { // 依 MP.on('players') 更新所有遠端角色
+  const currentIds = new Set();
+  players.forEach((player) => {
+    if (player.me) return;
+    currentIds.add(player.id);
+    let group = remotePlayers.get(player.id);
+    if (!group) group = createRemotePlayer(player);
+    const nameChanged = group.userData.name !== player.name;
+    if (nameChanged) {
+      group.userData.name = player.name || "玩家";
+      if (group.userData.nameTag) {
+        group.remove(group.userData.nameTag);
+        disposeSceneObject(group.userData.nameTag);
+      }
+      group.userData.nameTag = createRemoteNameTag(group.userData.name);
+      if (group.userData.nameTag) {
+        group.userData.nameTag.position.y = group.userData.avatar.userData.characterHeight + 0.45;
+        group.add(group.userData.nameTag);
+      }
+    }
+    const remoteX = Number(player.x) || 0;
+    const remoteZ = Number(player.z) || 0;
+    const remoteGroundY = getWalkableHeight(remoteX, remoteZ);
+    group.position.set(remoteX, remoteGroundY === null ? 0.36 : remoteGroundY + 0.01, remoteZ);
+    group.rotation.y = Number(player.r) || 0;
+  });
+  remotePlayers.forEach((group, id) => {
+    if (!currentIds.has(id)) {
+      scene.remove(group);
+      disposeSceneObject(group);
+      remotePlayers.delete(id);
+    }
+  });
+} // 結束遠端角色同步
+
+function initializeMultiplayer() { // 使用 mp.js 連接老師的全班共用伺服器
+  if (typeof MP === "undefined") {
+    console.error("mp.js 尚未載入");
+    return;
+  }
+  MP.on("status", (status, text) => {
+    if (status === "online") playerStatus.textContent = text;
+  });
+  MP.on("players", updateRemotePlayers);
+  MP.onMessage("look", (appearance, sender) => {
+    if (!sender) return;
+    const normalized = normalizeRemoteAppearance(appearance);
+    const senderId = typeof sender === "object" ? (sender.id || sender.playerId) : sender;
+    if (!senderId) return;
+    remoteAppearance.set(senderId, normalized);
+    const player = MP.players && MP.players.get(senderId);
+    if (player) rebuildRemotePlayer(player);
+  });
+  MP.on("welcome", () => {
+    sendMultiplayerAppearance();
+  });
+  MP.connect(SERVER_URL, { name: playerSettings.nickname, look: 0, room: "" });
+} // 結束多人連線初始化
+
 let settingsOpen = true; // 角色設定視窗是否開著（開著時玩家不能移動）
 let settingsOverlay; // 開場說明與角色設定視窗
 let settingsStartButton; // 開始冒險按鈕
@@ -594,7 +758,15 @@ function buildWelcomeSettings() { // 建立開場說明與角色設定視窗
   const nameLabel = document.createElement("label"); nameLabel.textContent = "✏️ 角色名稱"; Object.assign(nameLabel.style, { display: "block", fontSize: "13px", fontWeight: "bold", marginBottom: "6px" }); card.appendChild(nameLabel); // 名稱標題
   const nameInput = document.createElement("input"); nameInput.type = "text"; nameInput.maxLength = 12; nameInput.placeholder = "輸入你的角色名稱"; nameInput.value = playerSettings.nickname === "玩家" ? "" : playerSettings.nickname; // 名稱輸入欄
   Object.assign(nameInput.style, { width: "100%", padding: "10px 12px", border: "2px solid #f2d9e3", borderRadius: "10px", background: "#fff8fb", font: "15px sans-serif", boxSizing: "border-box", marginBottom: "14px" }); // 粉色邊框
-  nameInput.addEventListener("input", () => { playerSettings.nickname = nameInput.value.trim() || "玩家"; updatePlayerNameTag(); }); // 即時更新名牌
+  nameInput.addEventListener("input", () => {
+    playerSettings.nickname = nameInput.value.trim() || "玩家";
+    updatePlayerNameTag();
+    clearTimeout(mpNameTimer);
+    mpNameTimer = setTimeout(() => {
+      sendMultiplayerAppearance();
+      if (typeof MP !== "undefined") MP.rename(playerSettings.nickname);
+    }, 300);
+  }); // 即時更新名牌與暱稱造型同步
   card.appendChild(nameInput); // 加入卡片
   const grid = document.createElement("div"); Object.assign(grid.style, { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(132px, 1fr))", gap: "12px" }); card.appendChild(grid); // 下拉選單排成格子
   const selects = {}; // 保存每個下拉選單
@@ -644,6 +816,7 @@ function applyCharacterForm(selects, backpackBox, glassesBox) { // 讀取表單�
   playerSettings.backpack = backpackBox.checked; // 背包
   playerSettings.glasses = glassesBox.checked; // 眼鏡
   updatePlayerAppearance(); // 重建玩家外觀
+  sendMultiplayerAppearance(); // 同步更新後的角色造型
 } // 結束表單套用
 
 function openSettings(open) { // 打開或關閉角色設定視窗
@@ -787,6 +960,8 @@ function submitStampAnswer(marker, selectedIndex) { // 檢查答案、上色並�
     setStampMarkerState(marker, "done"); // 答對的集章點變成綠色並顯示打勾
     playerStatus.style.color = "#26804a"; // 將狀態文字設為綠色
     playerStatus.textContent = "✓ 答對了！已完成集章：" + marker.name; // 顯示答對提示
+    const completedCount = stampSites.filter((site) => site.stamped).length;
+    if (typeof MP !== "undefined") MP.progress(completedCount, 1); // 回報答對集章進度
   } else { // 答錯時要求重新進入
     marker.awaitingReentry = true; // 要求玩家離開集章點後才能再出新題
     setStampMarkerState(marker, "wrong"); // 答錯的集章點暫時變成紅色
@@ -1273,6 +1448,9 @@ function updateScene(delta, p) { // 由 p5.js 主迴圈更新場景動畫
   const sceneTime = p.millis() / 1000; // 取得場景經過的秒數
   themedAnimators.forEach((animate) => animate(sceneTime, delta)); // 更新兔子、鴿子、螃蟹、海鷗、帆船等動畫
   updatePlayerMovement(delta, p); // 更新玩家角色的鍵盤/點擊移動與步行動畫
+  if (typeof MP !== "undefined") {
+    MP.move(playerCharacter.position.x, playerCharacter.position.z, playerCharacter.rotation.y); // 同步位置與面向
+  }
   cameraFollowTarget.copy(playerCharacter.position); // 取得玩家目前位置作為攝影機追蹤目標
   cameraFollowTarget.y += 0.4; // 將攝影機焦點調整至玩家身體高度
   cameraTarget.lerp(cameraFollowTarget, 1 - Math.exp(-5 * delta)); // 平滑追蹤玩家並避免攝影機瞬移
