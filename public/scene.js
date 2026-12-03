@@ -687,7 +687,7 @@ function initializeMultiplayer() { // 使用 mp.js 連接老師的全班共用�
   }
   mpInitialized = true;
   MP.on("status", (status, text) => {
-    if (status === "online") playerStatus.textContent = text;
+    if (status === "online" && playerStatus) playerStatus.textContent = text;
   });
   MP.on("players", updateRemotePlayers);
   MP.onMessage("look", (appearance, sender) => {
@@ -830,7 +830,8 @@ function openSettings(open) { // 打開或關閉角色設定視窗
     playerStatus.textContent = "點擊平台或橋面移動，走進光柱挑戰單字！";
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     if (typeof MP !== "undefined") {
-      MP.rename(playerSettings.nickname);
+      if (!MP.joined) MP.connect(SERVER_URL, { name: playerSettings.nickname, look: 0, room: "" });
+      else MP.rename(playerSettings.nickname);
       sendMultiplayerAppearance();
     }
   } // 關閉後顯示操作提示並同步暱稱與造型
