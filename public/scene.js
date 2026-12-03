@@ -687,7 +687,10 @@ function initializeMultiplayer() { // 使用 mp.js 連接老師的全班共用�
   }
   mpInitialized = true;
   MP.on("status", (status, text) => {
-    if (status === "online" && playerStatus) playerStatus.textContent = text;
+    if (playerStatus && text) {
+      playerStatus.textContent = text;
+      playerStatus.style.color = status === "online" ? "#26804a" : status === "error" ? "#c0392b" : "#536a70";
+    }
   });
   MP.on("players", updateRemotePlayers);
   MP.onMessage("look", (appearance, sender) => {
