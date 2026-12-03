@@ -29,6 +29,9 @@ let stampCompleteMessage; // 保存全部集章完成提示
 const SERVER_URL = "https://cfchen58.synology.me:3443"; // 老師的全班共用伺服器
 let remotePlayers = new Map(); // 保存同房間的其他玩家角色
 let remoteAppearance = new Map(); // 保存其他玩家的造型設定
+const MAP_VERSION = "floating-park-v4"; // 地圖版本：平台位置改過時要換新編號，不同版本的玩家座標對不上，就不顯示
+let knownRemoteIds = new Set(); // 已經見過的其他玩家
+let appearanceResendTimer = null; // 重新傳送造型的計時器
 let mpNameTimer = null; // 節流暱稱更新
 let mpInitialized = false; // mp.js 是否已完成連線初始化
 let quizPanel; // 保存英語單字選擇題面板
@@ -205,32 +208,41 @@ function createSideStripeGeometry(side, center, half, topY, width, height) { // 
   return geometry; // 傳回斜紋幾何
 } // 結束斜紋幾何建立
 
-function addBridge(start, end) { // 建立兩平台間帶黃色欄杆的橋
+function addBridge(start, end) { // 建立兩平台間帶黃色欄杆的橋（斜接的橋兩側也會確實接到平台，不留水縫）
   const dx = end.x - start.x; // 計算平台中心的水平距離
   const dz = end.z - start.z; // 計算平台中心的深度距離
   const angle = Math.atan2(dz, dx); // 計算橋梁朝向角度
-  const distance = Math.sqrt(dx * dx + dz * dz); // 計算平台中心直線距離
-  const platformHalfSize = 5; // 平台頂面邊長為十個單位
-  const edgeDistance = platformHalfSize / Math.max(Math.abs(Math.cos(angle)), Math.abs(Math.sin(angle))); // 計算平台中心至方形邊界的橋向距離
-  const bridgeLength = distance - edgeDistance * 2 + 0.6; // 跨越平台間隙並讓橋面各自嵌入平台三十公分
+  const ux = Math.cos(angle); // 橋梁前進方向 X
+  const uz = Math.sin(angle); // 橋梁前進方向 Z
+  const centerX = (start.x + end.x) / 2; // 橋梁中心 X
+  const centerZ = (start.z + end.z) / 2; // 橋梁中心 Z
+  const onPlatform = (platform, along, side) => Math.abs(centerX + ux * along - uz * side - platform.x) <= 5 && Math.abs(centerZ + uz * along + ux * side - platform.z) <= 5; // 判斷橋上某一點是否已經在平台上
+  const entry = (platform, side, direction) => { let along = 0; while (!onPlatform(platform, along, side) && Math.abs(along) < 40) along += direction * 0.02; return along; }; // 沿著橋往外找到碰到平台邊緣的位置
+  const deckStart = Math.min(entry(start, -1.5, -1), entry(start, 0, -1), entry(start, 1.5, -1)) - 0.3; // 橋面起點：左右兩側都要伸進出發平台
+  const deckEnd = Math.max(entry(end, -1.5, 1), entry(end, 0, 1), entry(end, 1.5, 1)) + 0.3; // 橋面終點：左右兩側都要伸進目的平台
   const bridge = new THREE.Group(); // 建立橋梁群組
-  bridge.position.set((start.x + end.x) / 2, 0.25, (start.z + end.z) / 2); // 設定橋梁中心位置
+  bridge.position.set(centerX, 0.25, centerZ); // 設定橋梁中心位置
   bridge.rotation.y = -angle; // 讓橋梁沿兩平台方向旋轉
-  const deck = new THREE.Mesh(new THREE.BoxGeometry(bridgeLength, 0.28, 3.0), new THREE.MeshStandardMaterial({ color: 0xe6bb79, roughness: 0.78 })); // 建立橋面
-  deck.position.y = -0.02; // 將橋面放置於平台頂面高度
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(deckEnd - deckStart, 0.28, 3.0), new THREE.MeshStandardMaterial({ color: 0xe6bb79, roughness: 0.78 })); // 建立橋面
+  deck.position.set((deckStart + deckEnd) / 2, -0.02, 0); // 將橋面放在兩個平台之間
   deck.castShadow = true; // 讓橋面投射陰影
   deck.receiveShadow = true; // 讓橋面接收陰影
   bridge.add(deck); // 將橋面加入群組
   walkableSurfaces.push(deck); // 設定橋面為玩家可點擊移動區域
   const railMaterial = new THREE.MeshStandardMaterial({ color: 0xffcc37, roughness: 0.52 }); // 建立黃色欄杆材質
+  const railSpans = []; // 保存兩側欄杆的起訖位置
   [-1, 1].forEach((side) => { // 在橋梁兩側建立護欄
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(bridgeLength, 0.14, 0.14), railMaterial); // 建立水平欄杆
-    rail.position.set(0, 0.95, side * 1.38); // 設定欄杆高度與側向位置
+    const railStart = entry(start, side * 1.38, -1) - 0.15; // 這一側欄杆從出發平台邊緣開始
+    const railEnd = entry(end, side * 1.38, 1) + 0.15; // 這一側欄杆到目的平台邊緣結束
+    const railLength = railEnd - railStart; // 欄杆長度
+    railSpans.push({ side: side, start: railStart, end: railEnd }); // 保存欄杆位置
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(railLength, 0.14, 0.14), railMaterial); // 建立水平欄杆
+    rail.position.set((railStart + railEnd) / 2, 0.95, side * 1.38); // 設定欄杆高度與側向位置
     rail.castShadow = true; // 讓欄杆投射陰影
     bridge.add(rail); // 將欄杆加入橋梁
-    const postCount = Math.max(3, Math.floor(bridgeLength / 1.8)); // 計算欄杆支柱數量
+    const postCount = Math.max(3, Math.floor(railLength / 1.8)); // 計算欄杆支柱數量
     for (let postIndex = 0; postIndex <= postCount; postIndex += 1) { // 沿欄杆排列支柱
-      const x = -bridgeLength / 2 + (bridgeLength * postIndex) / postCount; // 計算支柱位置
+      const x = railStart + (railLength * postIndex) / postCount; // 計算支柱位置
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.9, 0.14), railMaterial); // 建立直立支柱
       post.position.set(x, 0.47, side * 1.38); // 設定支柱位置
       post.castShadow = true; // 讓支柱投射陰影
@@ -239,9 +251,9 @@ function addBridge(start, end) { // 建立兩平台間帶黃色欄杆的橋
   }); // 結束兩側欄杆建立
   scene.add(bridge); // 將橋梁加入場景
   bridge.updateMatrixWorld(true); // 更新橋梁位置以計算欄杆的世界座標
-  [-1, 1].forEach((side) => { // 登記左右兩側欄杆
-    const a = new THREE.Vector3(-bridgeLength / 2, 0, side * 1.38).applyMatrix4(bridge.matrixWorld); // 欄杆起點的世界座標
-    const b = new THREE.Vector3(bridgeLength / 2, 0, side * 1.38).applyMatrix4(bridge.matrixWorld); // 欄杆終點的世界座標
+  railSpans.forEach((span) => { // 登記左右兩側欄杆
+    const a = new THREE.Vector3(span.start, 0, span.side * 1.38).applyMatrix4(bridge.matrixWorld); // 欄杆起點的世界座標
+    const b = new THREE.Vector3(span.end, 0, span.side * 1.38).applyMatrix4(bridge.matrixWorld); // 欄杆終點的世界座標
     railSegments.push({ ax: a.x, az: a.z, bx: b.x, bz: b.z }); // 保存欄杆線段供碰撞檢查
   }); // 結束欄杆登記
 } // 結束橋梁建立
@@ -555,7 +567,8 @@ function getMultiplayerAppearance() { // 把本機角色造型整理成可同步
     skirt: playerSettings.skirt,
     pantsColor: playerSettings.pantsColor,
     hat: playerSettings.hat,
-    pet: playerSettings.pet
+    pet: playerSettings.pet,
+    mapVersion: MAP_VERSION // 告訴別人自己用的是哪一版地圖
   };
 } // 結束多人造型整理
 
@@ -616,6 +629,7 @@ function normalizeRemoteAppearance(appearance) { // 補齊遠端造型預設值
 
 function createRemotePlayer(player) { // 建立一位其他玩家角色
   const group = new THREE.Group();
+  group.visible = false; // 先隱藏，確認站在安全位置、地圖版本相同才顯示
   group.userData.playerId = player.id;
   group.userData.name = player.name || "玩家";
   group.userData.appearance = normalizeRemoteAppearance(remoteAppearance.get(player.id));
@@ -666,8 +680,12 @@ function updateRemotePlayers(players) { // 依 MP.on('players') 更新所有遠�
     }
     const remoteX = Number(player.x) || 0;
     const remoteZ = Number(player.z) || 0;
-    const remoteGroundY = getWalkableHeight(remoteX, remoteZ);
-    group.position.set(remoteX, remoteGroundY === null ? 0.36 : remoteGroundY + 0.01, remoteZ);
+    const remoteGroundY = getWalkableHeight(remoteX, remoteZ); // 其他玩家腳下的地面高度
+    const remoteSafe = remoteGroundY !== null && !railSegments.some((rail) => distanceToSegment(remoteX, remoteZ, rail) < 0.25); // 水上安全：要在平台或橋面上，而且不在欄杆上
+    const remoteLook = remoteAppearance.get(player.id); // 這位玩家傳來的造型與地圖版本
+    const sameMap = Boolean(remoteLook && remoteLook.mapVersion === MAP_VERSION); // 舊版網頁的平台位置不同，座標會跑到水上
+    group.visible = remoteSafe && sameMap; // 不在平台或橋面上、或地圖版本不同時先隱藏
+    if (remoteSafe) group.position.set(remoteX, remoteGroundY + 0.01, remoteZ); // 站在地面上
     group.rotation.y = Number(player.r) || 0;
   });
   remotePlayers.forEach((group, id) => {
@@ -690,6 +708,9 @@ function initializeMultiplayer() { // 使用 mp.js 連接老師的全班共用�
     updateOnlineStatus(status, text);
   });
   MP.on("players", (players) => { // 收到玩家名單時：更新場景中的角色，也更新右上角清單
+    let someoneNew = false; // 是否有新玩家加入
+    players.forEach((player) => { if (!player.me && !knownRemoteIds.has(player.id)) { knownRemoteIds.add(player.id); someoneNew = true; } }); // 找出新加入的玩家
+    if (someoneNew) { clearTimeout(appearanceResendTimer); appearanceResendTimer = setTimeout(sendMultiplayerAppearance, 400); } // 有人加入時重新送一次自己的造型，新玩家才看得到正確外觀
     updateRemotePlayers(players);
     updateOnlinePlayersPanel(players);
   });
@@ -840,7 +861,9 @@ function updateOnlinePlayersPanel(players) { // 更新線上玩家與排行榜
   onlineCountElement.textContent = list.length + " 位"; // 人數
   onlineListElement.textContent = ""; // 清空名字標籤
   list.slice().sort((a, b) => (b.me ? 1 : 0) - (a.me ? 1 : 0)).forEach((player) => { // 自己排第一
-    const tag = document.createElement("span"); tag.textContent = (player.name || "玩家") + (player.me ? "（你）" : ""); // 名字
+    const look = player.me ? null : remoteAppearance.get(player.id); // 其他玩家的造型資料
+    const note = player.me ? "（你）" : !look ? "（同步中…）" : look.mapVersion !== MAP_VERSION ? "（舊版，請對方重新整理）" : ""; // 版本不同時提示
+    const tag = document.createElement("span"); tag.textContent = (player.name || "玩家") + note; // 名字
     Object.assign(tag.style, { padding: "4px 10px", borderRadius: "999px", background: player.me ? "#e3f6e7" : "#eaf6f7", fontSize: "14px", fontWeight: player.me ? "bold" : "normal" }); // 膠囊標籤
     onlineListElement.appendChild(tag); // 加入
   }); // 結束名字標籤
@@ -1473,8 +1496,14 @@ function getWalkableHeight(x, z) { // 以垂直射線確認角色下方的平台
   return intersections.length ? intersections[0].point.y : null; // 傳回最近可行走表面的高度
 } // 結束地面支撐檢查
 
+const FOOT_CHECK_POINTS = [[0, 0]].concat(Array.from({ length: 16 }, (_, index) => [Math.cos(index * Math.PI / 8) * 0.25, Math.sin(index * Math.PI / 8) * 0.25])); // 腳底一圈 17 個檢查點（半徑 0.25）
+
+function hasGroundUnderFeet(x, z) { // 水上安全：腳底整圈都要踩在平台或橋面上，不能有一半懸在水面
+  return FOOT_CHECK_POINTS.every((offset) => getWalkableHeight(x + offset[0], z + offset[1]) !== null); // 每個檢查點底下都要有地面
+} // 結束腳底地面檢查
+
 function isMovementPositionClear(x, z) { // 檢查目標位置是否仍有地面且沒有撞到障礙
-  if (getWalkableHeight(x, z) === null) return false; // 禁止角色離開平台或橋面
+  if (!hasGroundUnderFeet(x, z)) return false; // 禁止角色走到水面或半個身體懸在平台邊緣
   const playerRadius = 0.32; // 為角色保留碰撞半徑
   if (railSegments.some((rail) => distanceToSegment(x, z, rail) < playerRadius)) return false; // 不能穿過橋梁欄杆
   const nowX = playerCharacter.position.x; // 目前玩家水平位置
@@ -1539,6 +1568,7 @@ function updatePlayerMovement(delta, p) { // 更新鍵盤或滑鼠目的地移�
       const moveZ = (deltaZ / distance) * step; // 計算本影格 Z 軸移動量
       isWalking = tryMovePlayer(playerCharacter.position.x + moveX, playerCharacter.position.z + moveZ, playerDestination.x, playerDestination.z); // 移動並在障礙邊緣滑行
       if (isWalking) playerCharacter.rotation.y = Math.atan2(moveX, moveZ); // 讓人物面向移動方向
+      else { playerDestination = null; playerStatus.textContent = "前面是水邊或欄杆，走到這裡就好囉"; } // 被水邊或欄杆擋住時停下來，不會一直卡著
     } else { // 玩家已抵達設定目的地
       playerCharacter.position.x = playerDestination.x; // 對齊目標水平位置
       playerCharacter.position.z = playerDestination.z; // 對齊目標深度位置
