@@ -704,6 +704,14 @@ function initializeMultiplayer() { // 使用 mp.js 連接老師的全班共用�
   });
   MP.on("welcome", () => {
     sendMultiplayerAppearance();
+    const done = stampSites.filter((site) => site.stamped).length; // 重新連線（例如改名）時補回答題進度
+    if (done > 0) MP.progress(done, 1); // 讓排行榜維持正確題數
+  });
+  MP.on("chat", handleChatMessage); // 聊天室訊息
+  MP.onMessage("news", (news, sender) => { // 其他玩家的狀態廣播
+    const senderId = sender && typeof sender === "object" ? (sender.id || sender.playerId) : sender; // 取得送出者
+    if (senderId && senderId === MP.me) return; // 自己送的已經顯示過
+    if (news && news.name) addChatLine(BROADCAST_NAME, newsText(news), true); // 由鴨鴨廣播站播報
   });
   MP.connect(SERVER_URL, { name: playerSettings.nickname, look: 0, room: "" });
 } // 結束多人連線初始化
@@ -728,45 +736,127 @@ function buildPlayerSettingsPanel() { // 建立左上角狀態卡、開場說明
   buildQuizPanel(); // 英語單字題目卡
 } // 結束介面建立
 
-let onlinePanel; // 右上角線上玩家面板
+let onlinePanel; // 右上角多人連線面板
 let onlineCountElement; // 線上人數
 let onlineStatusElement; // 連線狀態小字
-let onlineListElement; // 玩家名單
+let onlineListElement; // 線上玩家名單
+let leaderboardElement; // 排行榜
+let chatLogElement; // 聊天紀錄
+let chatInputElement; // 聊天輸入框
+const BROADCAST_NAME = "🦆 鴨鴨廣播站"; // 聊天室裡「系統」的名字（公園湖上的小鴨負責播報），想換名字改這裡就好
+const TOTAL_STAMPS = 5; // 總題數
 
-function buildOnlinePanel() { // 建立右上角獨立的「線上玩家」面板
+function makePanelSection(parent, titleText) { // 建立面板裡的一個小區塊標題
+  const title = document.createElement("div"); // 區塊標題
+  title.textContent = titleText; // 標題文字
+  Object.assign(title.style, { margin: "14px 0 6px", fontSize: "17px", fontWeight: "bold", color: "#263b42" }); // 粗體
+  parent.appendChild(title); // 加入面板
+  return title; // 傳回標題
+} // 結束區塊標題
+
+function buildOnlinePanel() { // 建立右上角「多人連線」面板：線上玩家、排行榜、聊天室
   onlinePanel = document.createElement("section"); // 面板容器
-  onlinePanel.setAttribute("aria-label", "線上玩家"); // 無障礙名稱
-  Object.assign(onlinePanel.style, { position: "fixed", top: "14px", right: "14px", zIndex: "20", width: "280px", padding: "18px 20px", borderRadius: "18px", background: "rgba(255, 255, 255, 0.95)", boxShadow: "0 6px 22px rgba(34, 69, 78, 0.2)", color: "#263b42", font: "17px/1.55 sans-serif", boxSizing: "border-box" }); // 和左上角狀態卡一樣的白色圓角卡片
-  const header = document.createElement("div"); // 標題列
-  Object.assign(header.style, { display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "2px" }); // 標題在左、人數在右
-  const title = document.createElement("strong"); title.textContent = "線上玩家"; title.style.fontSize = "20px"; header.appendChild(title); // 標題
-  onlineCountElement = document.createElement("span"); onlineCountElement.textContent = "0 位"; Object.assign(onlineCountElement.style, { color: "#26804a", fontWeight: "bold", fontSize: "18px" }); header.appendChild(onlineCountElement); // 人數
+  onlinePanel.setAttribute("aria-label", "多人連線"); // 無障礙名稱
+  Object.assign(onlinePanel.style, { position: "fixed", top: "14px", right: "14px", zIndex: "20", width: "330px", maxHeight: "calc(100vh - 28px)", overflowY: "auto", padding: "18px 20px", borderRadius: "18px", background: "rgba(255, 255, 255, 0.95)", boxShadow: "0 6px 22px rgba(34, 69, 78, 0.2)", color: "#263b42", font: "16px/1.55 sans-serif", boxSizing: "border-box" }); // 白色圓角卡片
+  const header = document.createElement("div"); Object.assign(header.style, { display: "flex", justifyContent: "space-between", alignItems: "baseline" }); // 標題列
+  const title = document.createElement("strong"); title.textContent = "🌐 多人連線"; title.style.fontSize = "20px"; header.appendChild(title); // 面板標題
+  onlineCountElement = document.createElement("span"); onlineCountElement.textContent = "0 位"; Object.assign(onlineCountElement.style, { color: "#26804a", fontWeight: "bold", fontSize: "18px" }); header.appendChild(onlineCountElement); // 線上人數
   onlinePanel.appendChild(header); // 加入標題列
-  onlineStatusElement = document.createElement("div"); onlineStatusElement.textContent = "連線中…"; Object.assign(onlineStatusElement.style, { fontSize: "14px", color: "#7a8d92", marginBottom: "10px" }); onlinePanel.appendChild(onlineStatusElement); // 連線狀態小字
-  onlineListElement = document.createElement("div"); Object.assign(onlineListElement.style, { display: "grid", gap: "8px", maxHeight: "45vh", overflowY: "auto" }); onlinePanel.appendChild(onlineListElement); // 玩家名單（人多時可捲動）
+  onlineStatusElement = document.createElement("div"); onlineStatusElement.textContent = "連線中…"; Object.assign(onlineStatusElement.style, { fontSize: "14px", color: "#7a8d92" }); onlinePanel.appendChild(onlineStatusElement); // 連線狀態
+  makePanelSection(onlinePanel, "👥 線上玩家"); // 線上玩家區塊
+  onlineListElement = document.createElement("div"); Object.assign(onlineListElement.style, { display: "flex", flexWrap: "wrap", gap: "6px" }); onlinePanel.appendChild(onlineListElement); // 名字小標籤
+  makePanelSection(onlinePanel, "🏆 排行榜"); // 排行榜區塊
+  leaderboardElement = document.createElement("div"); Object.assign(leaderboardElement.style, { display: "grid", gap: "4px" }); leaderboardElement.textContent = "等待玩家加入…"; onlinePanel.appendChild(leaderboardElement); // 排行榜內容
+  makePanelSection(onlinePanel, "💬 聊天室"); // 聊天室區塊
+  chatLogElement = document.createElement("div"); // 聊天紀錄
+  Object.assign(chatLogElement.style, { height: "190px", overflowY: "auto", padding: "8px 10px", borderRadius: "12px", background: "#f4f7f8", fontSize: "15px", lineHeight: "1.5", wordBreak: "break-word" }); // 可捲動的灰底區塊
+  onlinePanel.appendChild(chatLogElement); // 加入面板
+  const chatRow = document.createElement("div"); Object.assign(chatRow.style, { display: "flex", gap: "8px", marginTop: "8px" }); // 輸入列
+  chatInputElement = document.createElement("input"); chatInputElement.type = "text"; chatInputElement.maxLength = 80; chatInputElement.placeholder = "輸入訊息，按 Enter 送出"; // 聊天輸入框
+  Object.assign(chatInputElement.style, { flex: "1", minWidth: "0", padding: "10px 12px", border: "2px solid #d6e4e7", borderRadius: "10px", font: "15px sans-serif" }); // 輸入框外觀
+  const sendButton = document.createElement("button"); sendButton.type = "button"; sendButton.textContent = "送出"; // 送出按鈕
+  Object.assign(sendButton.style, { padding: "0 16px", border: "0", borderRadius: "10px", background: "#1f7fd1", color: "#ffffff", font: "bold 15px sans-serif", cursor: "pointer" }); // 藍色按鈕
+  const sendChat = () => { const text = chatInputElement.value.trim(); if (!text) return; if (typeof MP !== "undefined" && MP.joined) { MP.chat(text); chatInputElement.value = ""; } else addChatLine(BROADCAST_NAME, "還沒連上伺服器，訊息送不出去喔 😢", true); }; // 送出訊息
+  sendButton.addEventListener("click", sendChat); // 點按鈕送出
+  chatInputElement.addEventListener("keydown", (event) => { event.stopPropagation(); if (event.key === "Enter") { event.preventDefault(); sendChat(); } }); // 按 Enter 送出，打字時不觸發遊戲按鍵
+  chatRow.appendChild(chatInputElement); chatRow.appendChild(sendButton); onlinePanel.appendChild(chatRow); // 加入輸入列
   document.body.appendChild(onlinePanel); // 加入網頁
-} // 結束線上玩家面板
+  addChatLine(BROADCAST_NAME, "歡迎來到漂浮平台公園！呱呱～有什麼消息我會第一時間廣播 📣", true); // 開場廣播
+} // 結束多人連線面板
 
-function updateOnlineStatus(status, text) { // 更新右上角的連線狀態
+function addChatLine(name, text, isBroadcast) { // 在聊天室加一行訊息
+  if (!chatLogElement) return; // 面板還沒建立時不處理
+  const line = document.createElement("div"); // 一行訊息
+  const who = document.createElement("strong"); who.textContent = name + "："; who.style.color = isBroadcast ? "#d9822b" : "#1f7fd1"; // 名字：廣播橘色、玩家藍色
+  const body = document.createElement("span"); body.textContent = text; body.style.color = isBroadcast ? "#8a5a1f" : "#263b42"; // 訊息內容（用 textContent 避免被插入程式碼）
+  line.appendChild(who); line.appendChild(body); // 組合
+  if (isBroadcast) Object.assign(line.style, { background: "#fff4e0", borderRadius: "8px", padding: "2px 6px", margin: "2px 0" }); // 廣播用淺橘底
+  const nearBottom = chatLogElement.scrollHeight - chatLogElement.scrollTop - chatLogElement.clientHeight < 40; // 原本是否看在最下面
+  chatLogElement.appendChild(line); // 加入訊息
+  while (chatLogElement.children.length > 80) chatLogElement.removeChild(chatLogElement.firstChild); // 最多保留 80 則
+  if (nearBottom) chatLogElement.scrollTop = chatLogElement.scrollHeight; // 自動捲到最新
+} // 結束聊天訊息
+
+function pick(list) { return list[Math.floor(Math.random() * list.length)]; } // 隨機挑一句
+
+function rewriteServerNotice(text) { // 把伺服器的系統訊息改成輕鬆有趣的說法
+  const clean = String(text || "").replace(/島嶼小鎮/g, "漂浮平台公園"); // 換成我們的公園名稱
+  const joined = clean.match(/^(.+?)\s*加入了/); // 有人加入
+  if (joined) return pick(["🎉 " + joined[1] + " 搭著小船抵達公園啦！大家揮揮手～", "🛬 歡迎 " + joined[1] + " 降落漂浮平台公園！", "🐰 兔子們通報：" + joined[1] + " 來玩囉！"]); // 加入的有趣說法
+  const left = clean.match(/^(.+?)\s*離開了/); // 有人離開
+  if (left) return pick(["👋 " + left[1] + " 揮揮手回家囉，下次見！", "🚲 " + left[1] + " 騎著腳踏車先走一步～", "🌙 " + left[1] + " 下線休息去了，晚安！"]); // 離開的有趣說法
+  return clean; // 其他訊息照原文
+} // 結束系統訊息改寫
+
+function handleChatMessage(message) { // 收到伺服器的聊天訊息
+  if (!message) return; // 沒內容不處理
+  if (message.sys) addChatLine(BROADCAST_NAME, rewriteServerNotice(message.text), true); // 系統訊息由鴨鴨廣播站播報
+  else addChatLine(message.name || "玩家", message.text || "", false); // 玩家聊天
+} // 結束聊天訊息處理
+
+function broadcastNews(kind, data) { // 廣播自己的遊戲狀態給同房間的人（也顯示在自己的聊天室）
+  const name = playerSettings.nickname || "玩家"; // 自己的名字
+  const payload = Object.assign({ kind: kind, name: name }, data); // 要送出的資料
+  addChatLine(BROADCAST_NAME, newsText(payload), true); // 自己先看到
+  if (typeof MP !== "undefined" && MP.joined) MP.send("news", payload); // 送給其他人
+} // 結束狀態廣播
+
+function newsText(news) { // 把狀態變成有趣的廣播句子
+  if (news.kind === "finish") return pick(["🏆 " + news.name + " 集滿 5 枚章！全場起立鼓掌 👏👏", "🎊 號外號外！" + news.name + " 全部答對，成為今日單字王！", "🌟 " + news.name + " 完成探索！鴨鴨們開心地拍翅膀～"]); // 全部完成
+  if (news.kind === "correct") return pick(["✨ " + news.name + " 在「" + news.site + "」答對了！目前 " + news.n + "/5", "🎯 " + news.name + " 一題命中「" + news.site + "」，進度 " + news.n + "/5", "📗 " + news.name + " 又蓋到一枚章（" + news.site + "），" + news.n + "/5 加油！"]); // 答對一題
+  return news.name + " 有新消息！"; // 預設
+} // 結束廣播句子
+
+function updateOnlineStatus(status, text) { // 更新連線狀態小字
   if (!onlineStatusElement) return; // 面板還沒建立時不處理
-  onlineStatusElement.textContent = text || (status === "online" ? "已連線" : "連線中…"); // 顯示伺服器給的狀態文字
-  onlineStatusElement.style.color = status === "online" ? "#26804a" : status === "error" ? "#c0392b" : "#7a8d92"; // 已連線綠色、錯誤紅色、其他灰色
-} // 結束連線狀態更新
+  onlineStatusElement.textContent = text || (status === "online" ? "已連線" : "連線中…"); // 顯示狀態文字
+  onlineStatusElement.style.color = status === "online" ? "#26804a" : status === "error" ? "#c0392b" : "#7a8d92"; // 綠色已連上、紅色錯誤、灰色其他
+} // 結束連線狀態
 
-function updateOnlinePlayersPanel(players) { // 依玩家名單更新右上角清單
+function updateOnlinePlayersPanel(players) { // 更新線上玩家與排行榜
   if (!onlineListElement) return; // 面板還沒建立時不處理
   const list = []; // 整理成陣列
-  players.forEach((player) => list.push(player)); // 名單可能是陣列或 Map，都轉成陣列
-  list.sort((a, b) => (b.me ? 1 : 0) - (a.me ? 1 : 0)); // 自己排在最上面
-  onlineCountElement.textContent = list.length + " 位"; // 顯示人數
-  onlineListElement.textContent = ""; // 清空舊名單
-  list.forEach((player) => { // 一人一列
-    const row = document.createElement("div"); // 名字列
-    row.textContent = (player.name || "玩家") + (player.me ? "（你）" : ""); // 自己後面加「（你）」
-    Object.assign(row.style, { padding: "9px 12px", borderRadius: "10px", background: player.me ? "#e3f6e7" : "#eaf6f7", color: "#2f4f55", fontSize: "16px", fontWeight: player.me ? "bold" : "normal", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }); // 自己用淺綠底、其他人淺藍底
-    onlineListElement.appendChild(row); // 加入名單
-  }); // 結束名單
-} // 結束線上玩家清單更新
+  players.forEach((player) => list.push(player)); // 名單可能是陣列或 Map
+  onlineCountElement.textContent = list.length + " 位"; // 人數
+  onlineListElement.textContent = ""; // 清空名字標籤
+  list.slice().sort((a, b) => (b.me ? 1 : 0) - (a.me ? 1 : 0)).forEach((player) => { // 自己排第一
+    const tag = document.createElement("span"); tag.textContent = (player.name || "玩家") + (player.me ? "（你）" : ""); // 名字
+    Object.assign(tag.style, { padding: "4px 10px", borderRadius: "999px", background: player.me ? "#e3f6e7" : "#eaf6f7", fontSize: "14px", fontWeight: player.me ? "bold" : "normal" }); // 膠囊標籤
+    onlineListElement.appendChild(tag); // 加入
+  }); // 結束名字標籤
+  leaderboardElement.textContent = ""; // 清空排行榜
+  if (list.length === 0) { leaderboardElement.textContent = "等待玩家加入…"; return; } // 沒人時顯示提示
+  const ranked = list.slice().sort((a, b) => (Number(b.n) || 0) - (Number(a.n) || 0) || String(a.name).localeCompare(String(b.name))); // 依答對題數排序
+  const medals = ["🥇", "🥈", "🥉"]; // 前三名獎牌
+  ranked.slice(0, 10).forEach((player, index) => { // 最多顯示 10 名
+    const count = Math.min(Number(player.n) || 0, TOTAL_STAMPS); // 答對題數
+    const row = document.createElement("div"); // 一列
+    Object.assign(row.style, { display: "flex", justifyContent: "space-between", padding: "5px 10px", borderRadius: "8px", background: player.me ? "#e3f6e7" : index % 2 ? "#ffffff" : "#f4f7f8", fontWeight: player.me ? "bold" : "normal", fontSize: "15px" }); // 自己淺綠底
+    const left = document.createElement("span"); left.textContent = (medals[index] || (index + 1) + ".") + " " + (player.name || "玩家") + (player.me ? "（你）" : ""); // 名次與名字
+    const right = document.createElement("span"); right.textContent = count + "/" + TOTAL_STAMPS + (count >= TOTAL_STAMPS ? " 🎉" : ""); right.style.color = count >= TOTAL_STAMPS ? "#26804a" : "#536a70"; // 題數
+    row.appendChild(left); row.appendChild(right); leaderboardElement.appendChild(row); // 加入排行榜
+  }); // 結束排行榜
+} // 結束線上玩家與排行榜
 
 function buildGameHud() { // 建立左上角的小狀態卡
   const hud = document.createElement("section"); // 狀態卡
@@ -1017,6 +1107,7 @@ function submitStampAnswer(marker, selectedIndex) { // 檢查答案、上色並�
     playerStatus.textContent = "✓ 答對了！已完成集章：" + marker.name; // 顯示答對提示
     const completedCount = stampSites.filter((site) => site.stamped).length;
     if (typeof MP !== "undefined") MP.progress(completedCount, 1); // 回報答對集章進度
+    broadcastNews(completedCount >= stampSites.length ? "finish" : "correct", { site: marker.name, n: completedCount }); // 在聊天室廣播答題喜訊
   } else { // 答錯時要求重新進入
     marker.awaitingReentry = true; // 要求玩家離開集章點後才能再出新題
     setStampMarkerState(marker, "wrong"); // 答錯的集章點暫時變成紅色
@@ -1424,8 +1515,9 @@ function updatePlayerMovement(delta, p) { // 更新鍵盤或滑鼠目的地移�
     return; // 等待玩家完成目前題目
   } // 結束答題期間的移動鎖定
   let isWalking = false; // 記錄玩家是否正在移動
-  const horizontal = (p.keyIsDown(p.RIGHT_ARROW) ? 1 : 0) - (p.keyIsDown(p.LEFT_ARROW) ? 1 : 0); // 計算左右鍵輸入
-  const vertical = (p.keyIsDown(p.UP_ARROW) ? 1 : 0) - (p.keyIsDown(p.DOWN_ARROW) ? 1 : 0); // 計算上下鍵輸入
+  const typing = document.activeElement && ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName); // 在聊天框打字時不移動角色
+  const horizontal = typing ? 0 : (p.keyIsDown(p.RIGHT_ARROW) ? 1 : 0) - (p.keyIsDown(p.LEFT_ARROW) ? 1 : 0); // 計算左右鍵輸入
+  const vertical = typing ? 0 : (p.keyIsDown(p.UP_ARROW) ? 1 : 0) - (p.keyIsDown(p.DOWN_ARROW) ? 1 : 0); // 計算上下鍵輸入
   if (horizontal || vertical) { // 按住方向鍵時依攝影機視角移動
     playerDestination = null; // 方向鍵操作取消先前滑鼠目的地
     const length = Math.hypot(horizontal, vertical); // 正規化斜向輸入避免加速
