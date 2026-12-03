@@ -724,6 +724,8 @@ function initializeMultiplayer() { // 使用 mp.js 連接老師的全班共用�
     if (player) rebuildRemotePlayer(player);
   });
   MP.on("welcome", () => {
+    MP._lastPos = ""; MP._last = 0; // 重新連線（例如改名字）後強制重送一次真實位置，否則伺服器會一直以為你還在出生點（水面上）
+    if (playerCharacter) MP.move(playerCharacter.position.x, playerCharacter.position.z, playerCharacter.rotation.y); // 立刻回報自己站在平台上的位置
     sendMultiplayerAppearance();
     const done = stampSites.filter((site) => site.stamped).length; // 重新連線（例如改名）時補回答題進度
     if (done > 0) MP.progress(done, 1); // 讓排行榜維持正確題數
