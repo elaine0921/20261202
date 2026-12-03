@@ -30,6 +30,7 @@ const SERVER_URL = "https://cfchen58.synology.me:3443"; // 老師的全班共用
 let remotePlayers = new Map(); // 保存同房間的其他玩家角色
 let remoteAppearance = new Map(); // 保存其他玩家的造型設定
 let mpNameTimer = null; // 節流暱稱更新
+let mpInitialized = false; // mp.js 是否已完成連線初始化
 let quizPanel; // 保存英語單字選擇題面板
 let quizQuestionElement; // 保存目前題目文字
 let quizOptionsElement; // 保存四個答案選項
@@ -679,10 +680,12 @@ function updateRemotePlayers(players) { // 依 MP.on('players') 更新所有遠�
 } // 結束遠端角色同步
 
 function initializeMultiplayer() { // 使用 mp.js 連接老師的全班共用伺服器
+  if (mpInitialized) return;
   if (typeof MP === "undefined") {
-    console.error("mp.js 尚未載入");
+    setTimeout(initializeMultiplayer, 100);
     return;
   }
+  mpInitialized = true;
   MP.on("status", (status, text) => {
     if (status === "online") playerStatus.textContent = text;
   });
@@ -823,7 +826,14 @@ function openSettings(open) { // 打開或關閉角色設定視窗
   settingsOpen = open; // 記錄狀態
   settingsOverlay.style.display = open ? "flex" : "none"; // 顯示或隱藏
   if (open) { settingsStartButton.textContent = "繼續冒險"; playerDestination = null; } // 再次打開時按鈕改成繼續冒險
-  else { playerStatus.textContent = "點擊平台或橋面移動，走進光柱挑戰單字！"; if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); } // 關閉後顯示操作提示
+  else {
+    playerStatus.textContent = "點擊平台或橋面移動，走進光柱挑戰單字！";
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    if (typeof MP !== "undefined") {
+      MP.rename(playerSettings.nickname);
+      sendMultiplayerAppearance();
+    }
+  } // 關閉後顯示操作提示並同步暱稱與造型
 } // 結束設定視窗開關
 
 function buildQuizPanel() { // 建立英語單字選擇題面板
